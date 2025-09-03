@@ -10,6 +10,8 @@
 		"start": "node ./built/entry.js",
 		"start:inspect": "node --inspect ./built/entry.js",
 		"start:test": "cross-env NODE_ENV=test node ./built/entry.js",
+		"migrate:dry-run": "node ./scripts/migration-dry-run.mjs",
+		"migrate:dry-run:json": "node ./scripts/migration-dry-run.mjs --json",
 		"migrate": "pnpm typeorm migration:run -d ormconfig.js",
 		"revert": "pnpm typeorm migration:revert -d ormconfig.js",
 		"cli": "node ./built/cli.js",
