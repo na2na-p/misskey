@@ -8,6 +8,7 @@ import chalk from 'chalk';
 import { loadConfig } from '../built/config.js';
 import { entities } from '../built/postgres.js';
 import { isConcurrentIndexMigrationEnabled } from '../migration/js/migration-config.js';
+import { classifyMigration } from './migration-safety.mjs';
 
 /**
  * マイグレーションドライラン機能
@@ -30,7 +31,10 @@ class MigrationDryRun {
 				pending: [],
 				executed: [],
 				total_pending: 0,
-				total_executed: 0
+				total_executed: 0,
+				// 未実行マイグレーションの中に、旧バージョンを止めてから適用すべきものがあるか
+				// 判定できていない間（エラー時を含む）は null のままにする
+				requires_exclusive: null,
 			},
 			errors: []
 		};
@@ -98,12 +102,7 @@ class MigrationDryRun {
 					// 未実行マイグレーションの詳細情報を取得
 					for (const migration of pendingMigrations) {
 						const migrationName = migration.name || migration.constructor?.name || 'Unknown';
-						const migrationInfo = {
-							name: migrationName,
-							timestamp: this.extractTimestampFromName(migrationName),
-							file_path: `migration/${migrationName}.js`,
-							description: migrationName,
-						};
+						const migrationInfo = this.describePendingMigration(migration, migrationName);
 
 						this.results.migrations.pending.push(migrationInfo);
 					}
@@ -119,18 +118,14 @@ class MigrationDryRun {
 
 				for (const migration of pendingMigrations) {
 					const migrationName = migration.name || migration.constructor?.name || 'Unknown';
-					const migrationInfo = {
-						name: migrationName,
-						timestamp: this.extractTimestampFromName(migrationName),
-						file_path: `migration/${migrationName}.js`,
-						description: migrationName,
-					};
+					const migrationInfo = this.describePendingMigration(migration, migrationName);
 
 					this.results.migrations.pending.push(migrationInfo);
 				}
 			}
 
 			this.results.migrations.total_pending = this.results.migrations.pending.length;
+			this.results.migrations.requires_exclusive = this.results.migrations.pending.some(migration => !migration.backward_compatible);
 			this.results.migrations.total_executed = this.results.migrations.executed.length;
 		} catch (error) {
 			this.results.status = 'error';
@@ -140,6 +135,24 @@ class MigrationDryRun {
 				stack: error.stack,
 			});
 		}
+	}
+
+	/**
+	 * 未実行マイグレーションの情報を組み立てる
+	 * backward_compatible が false のものは、旧バージョンを動かしたまま適用すると壊れる恐れがある
+	 * @param {object} migration
+	 * @param {string} migrationName
+	 */
+	describePendingMigration(migration, migrationName) {
+		const verdict = classifyMigration(migration);
+		return {
+			name: migrationName,
+			timestamp: this.extractTimestampFromName(migrationName),
+			file_path: `migration/${migrationName}.js`,
+			description: migrationName,
+			backward_compatible: verdict.safe,
+			incompatible_reasons: verdict.reasons,
+		};
 	}
 
 	/**
@@ -238,6 +251,9 @@ class MigrationDryRun {
 			this.results.migrations.pending.forEach(migration => {
 				console.log(chalk.yellow(`  - ${migration.name} (${migration.timestamp})`));
 				console.log(chalk.gray(`    ファイル: ${migration.file_path}`));
+				if (!migration.backward_compatible) {
+					console.log(chalk.red(`    旧バージョンを止めてから適用してください: ${migration.incompatible_reasons.join(' / ')}`));
+				}
 			});
 		} else {
 			console.log(chalk.green('  すべてのマイグレーションが実行済みです'));
